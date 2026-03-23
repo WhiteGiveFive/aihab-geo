@@ -45,6 +45,7 @@ DEFAULT_MIN_YEAR = 2018
 DEFAULT_MAX_YEAR = 2026
 CELL_SIZE_M = 10_000
 CELL_AREA_KM2 = float(CELL_SIZE_M * CELL_SIZE_M) / 1_000_000.0
+DEFAULT_MAX_PIXELS = 10_000_000_000_000
 
 
 def parse_args() -> argparse.Namespace:
@@ -91,8 +92,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--max-pixels",
         type=int,
-        default=5_000_000,
-        help="ReduceRegion maxPixels cap (default: 5,000,000).",
+        default=DEFAULT_MAX_PIXELS,
+        help=f"ReduceRegion maxPixels cap (default: {DEFAULT_MAX_PIXELS:,}).",
     )
     parser.add_argument(
         "--force-refresh",
