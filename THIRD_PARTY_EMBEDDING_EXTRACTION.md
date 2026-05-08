@@ -1,183 +1,371 @@
-# Third-Party BNG Embedding Extraction Guide
+# Collaborator Workflow: Extract And Share Google Satellite Embeddings
 
-This guide explains how a third party can use this repository to extract annual Google satellite embeddings for British National Grid cells at user-defined spatial resolutions.
+This guide explains the collaborator workflow for extracting annual Google satellite embeddings from a Countryside Survey table that already contains British National Grid coordinates.
 
-It covers the generic resolution-aware workflow. The existing 10 km commands remain available as a compatibility path and are documented in [README.md](README.md).
+The workflow has four stages:
 
-## 1. What You Need
+1. Preprocess the collaborator table into the canonical grid-cell input.
+2. Extract embeddings and keep the full outputs internally.
+3. Export desensitized public outputs without location fields.
+4. Verify the public outputs before sharing.
 
-- A Python environment with:
-  - `pandas`
-  - `pyarrow`
-  - `earthengine-api`
-- Access to the Earth Engine dataset:
-  - `GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL`
-- A Google Cloud project ID that can initialize Earth Engine
+The examples below use `100m` resolution.
 
-Example installation:
+## 1. Required Input Data
 
-```bash
-pip install pandas pyarrow earthengine-api
-```
+The collaborator input table must be a CSV with one row per file/photo record.
 
-## 2. Core Assumptions
-
-- All coordinates are British National Grid southwest-corner coordinates in meters.
-- One joined CSV corresponds to one spatial resolution.
-- Embeddings are extracted over the full grid cell and averaged with `reduceRegion(..., reducer=mean)`.
-- The extractor infers year from the `file` name using the existing `-YYYYMMDD-` / last-`20xx` rules.
-
-## 3. Canonical Joined CSV Schema
-
-For generic runs, the extractor accepts a canonical joined CSV with these required columns:
+Required columns:
 
 - `file`
 - `ID`
 - `BH_PLOT_DESC`
-- `REP_ID`
-- `grid_sw_easting_m`
-- `grid_sw_northing_m`
-- `grid_cell_size_m`
+- `Easting_M`
+- `Northing_M`
 
-Optional column:
+The table may also contain the other CS metadata columns, such as:
 
-- `grid_ref`
+- `BH_PLOT`
+- `PH_PLOT`
+- `PH_PLOT_DESC`
+- `BH_POLY`
+- `BH_POLYDESC`
+- `PH_POLY`
+- `PH_POLY_DESC`
+
+Only the required columns are used by the preprocessing script.
 
 Minimal example:
 
 ```csv
-file,ID,BH_PLOT_DESC,REP_ID,grid_sw_easting_m,grid_sw_northing_m,grid_cell_size_m,grid_ref
-img-20230101-a.jpg,P1,Bog,P1,320000,510000,1000,NY custom
-img-20230101-b.jpg,P2,Fen,P2,321000,511000,1000,
+file,ID,BH_PLOT,BH_PLOT_DESC,PH_PLOT,PH_PLOT_DESC,BH_POLY,BH_POLYDESC,PH_POLY,PH_POLY_DESC,Easting_M,Northing_M
+ATT1139_405XX1_2021_photo2-20210923-102312.jpg,405XX1,10,Dwarf Shrub Heath,,,10,Dwarf Shrub Heath,,,405318.3,565486.8
+ATT522_705XX4_2020_photo3-20200917-141332.jpg,705XX4,11,"Fen, Marsh, Swamp",,,11,"Fen, Marsh, Swamp",,,251082.7,657934.2
 ```
 
-Important:
+Coordinate requirements:
 
-- `grid_cell_size_m` must be the same for every row in one file.
-- `grid_ref` is optional metadata only.
-- The source of truth is the numeric southwest corner plus `grid_cell_size_m`.
+- `Easting_M` and `Northing_M` must be British National Grid coordinates in meters (`EPSG:27700`).
+- Plausible coordinate bounds are checked:
+  - `0 <= Easting_M <= 700000`
+  - `0 <= Northing_M <= 1300000`
+- Invalid BNG coordinates and will be rejected.
 
-## 4. Building the Joined CSV
+## 2. Environment And Authentication
 
-### Option A: You already have the canonical joined CSV
-
-If you can prepare the canonical joined CSV yourself, you can skip directly to extraction.
-
-### Option B: Use the generic join-builder in this repo
-
-Use [scripts/build_cs_joined_with_grid.py](scripts/build_cs_joined_with_grid.py) when your lookup file uses different column names.
-
-Example:
+Install dependencies:
 
 ```bash
-python3 scripts/build_cs_joined_with_grid.py \
-  --photo-csv path/to/photos.csv \
-  --lookup-csv path/to/lookup.csv \
-  --output-dir output_dir \
-  --photo-file-column file \
-  --photo-id-column ID \
-  --photo-label-column BH_PLOT_DESC \
-  --lookup-rep-id-column REP_ID \
-  --lookup-easting-column easting_m \
-  --lookup-northing-column northing_m \
-  --lookup-grid-ref-column grid_ref \
-  --grid-cell-size-m 1000
+python3 -m pip install pandas pyarrow earthengine-api
+```
+
+Authenticate Earth Engine:
+
+```bash
+earthengine authenticate --auth_mode=localhost
+```
+
+Check that your project can initialize Earth Engine:
+
+```bash
+python3 -c "import ee; ee.Initialize(project='YOUR_GCP_PROJECT_ID'); print('Earth Engine initialized')"
+```
+
+If your environment uses a different authentication flow, follow the prompt from `earthengine authenticate` and then rerun the initialization check.
+
+## 3. Stage 1: Preprocess The Collaborator Table
+
+The extractor does not consume raw `Easting_M` and `Northing_M` directly. First convert them to a canonical joined CSV with:
+
+- `grid_sw_easting_m`
+- `grid_sw_northing_m`
+- `grid_cell_size_m`
+
+For a `100m` run:
+
+```bash
+python3 scripts/build_cs_joined_from_bng_locations.py \
+  --input-csv path/to/collaborator_cs_locations.csv \
+  --output-dir output/collaborator_100m/full \
+  --grid-cell-size-m 100 \
+  --coordinate-role point
 ```
 
 This writes:
 
-- `CS_Xplots_joined_with_1km_grid.csv`
-- `CS_Xplots_unmatched_ID_report_1km.csv`
+```text
+output/collaborator_100m/full/CS_Xplots_joined_with_100m_grid.csv
+```
 
-If your lookup file does not contain a human-readable grid label, omit `--lookup-grid-ref-column`.
+### Important preprocessing options
 
-## 5. Smoke Test Extraction
+`--grid-cell-size-m`
+
+- Spatial resolution in meters.
+- Valid range: `10` to `10000`.
+- Must be a multiple of `10`.
+- For this guide, use `100`.
+
+`--coordinate-role`
+
+- `point`
+  - Default and recommended for plot/photo coordinates.
+  - Treats `Easting_M` and `Northing_M` as a point inside a grid cell.
+  - Snaps each point down to the southwest corner of the containing grid cell.
+- `center`
+  - Treats input coordinates as grid-cell centers.
+  - Subtracts half the cell size to derive the southwest corner.
+- `southwest`
+  - Treats input coordinates as already being the grid-cell southwest corner.
+
+For example, with `--grid-cell-size-m 100` and `--coordinate-role point`:
+
+```text
+Easting_M=405318.3, Northing_M=565486.8
+-> grid_sw_easting_m=405300, grid_sw_northing_m=565400
+```
+
+## 4. Stage 2: Extract Full Embeddings
 
 Run a small smoke test first:
 
 ```bash
 python3 scripts/extract_cs_embeddings.py \
-  --input-csv output_dir/CS_Xplots_joined_with_1km_grid.csv \
+  --input-csv output/collaborator_100m/full/CS_Xplots_joined_with_100m_grid.csv \
   --input-schema canonical \
-  --output-dir output_dir \
+  --output-dir output/collaborator_100m/full \
   --project-id YOUR_GCP_PROJECT_ID \
   --limit 5
 ```
 
-What this does:
-
-- validates the canonical schema
-- validates that `grid_cell_size_m` is constant within the file
-- builds one cache key per `(year, cell_size_m, southwest_corner)`
-- skips any keys already present in the matching cache parquet with `status=ok`
-
-## 6. Full Extraction
-
-After the smoke test succeeds, rerun without `--limit`:
+If the smoke test succeeds, run the full extraction:
 
 ```bash
 python3 scripts/extract_cs_embeddings.py \
-  --input-csv output_dir/CS_Xplots_joined_with_1km_grid.csv \
+  --input-csv output/collaborator_100m/full/CS_Xplots_joined_with_100m_grid.csv \
   --input-schema canonical \
-  --output-dir output_dir \
+  --output-dir output/collaborator_100m/full \
   --project-id YOUR_GCP_PROJECT_ID
 ```
 
-## 7. Output Files
+The extractor uses:
 
-For a `1km` run, the extractor writes:
+- Earth Engine dataset: `GOOGLE/SATELLITE_EMBEDDING/V1/ANNUAL`
+- reduction geometry: full BNG grid-cell rectangle
+- reduction scale: `10m`
+- reduction CRS: `EPSG:27700`
+- output bands: `A00` to `A63`
 
-- `embeddings_cache_year_grid_1km.parquet`
-- `embeddings_cache_year_grid_1km_manifest.csv`
-- `CS_Xplots_file_to_embedding_key_1km.parquet`
-- `CS_Xplots_embeddings_per_file_1km.parquet`
-- `CS_Xplots_embeddings_per_file_1km_manifest.csv`
-- `CS_Xplots_unresolved_year_report_1km.csv`
+Do not set `--scale 100` for a `100m` run. Keep the default `--scale 10` so each `100m` cell is represented by the mean of the underlying 10 m embedding pixels.
 
-For `100m`, the same pattern becomes `..._100m...`.
+### Full extraction outputs
 
-Key output columns for generic runs:
+For `100m`, full outputs are written under `output/collaborator_100m/full/`:
+
+- `embeddings_cache_year_grid_100m.parquet`
+- `embeddings_cache_year_grid_100m_manifest.csv`
+- `CS_Xplots_file_to_embedding_key_100m.parquet`
+- `CS_Xplots_embeddings_per_file_100m.parquet`
+- `CS_Xplots_embeddings_per_file_100m_manifest.csv`
+- `CS_Xplots_unresolved_year_report_100m.csv`
+
+These full outputs are for internal checking and reproducibility. Do not share them if location information must remain private.
+
+The full outputs contain location-related fields such as:
 
 - `embedding_key`
-- `year`
-- `year_source`
 - `grid_ref`
 - `grid_sw_easting_m`
 - `grid_sw_northing_m`
 - `grid_cell_size_m`
 - `cell_area_km2`
+
+`embedding_key` is also sensitive because it encodes:
+
+```text
+year|grid_cell_size_m|grid_sw_easting_m|grid_sw_northing_m
+```
+
+## 5. Stage 3: Export Desensitized Public Outputs
+
+Create the public/shareable file-level output:
+
+```bash
+python3 scripts/export_public_file_embeddings.py \
+  --input-dir output/collaborator_100m/full \
+  --output-dir output/collaborator_100m/public \
+  --resolution-label 100m
+```
+
+This writes:
+
+- `output/collaborator_100m/public/CS_Xplots_embeddings_per_file_100m_public.parquet`
+- `output/collaborator_100m/public/CS_Xplots_embeddings_per_file_100m_public_manifest.csv`
+
+### Public parquet columns
+
+The public parquet contains exactly:
+
+- `file`
+- `ID`
+- `BH_PLOT_DESC`
+- `REP_ID`
+- `year`
+- `year_source`
 - `A00` to `A63`
 - `status`
 - `error_message`
-- `extracted_at_utc`
+
+It removes:
+
+- coordinates
+- grid metadata
+- `embedding_key`
+- cache-level outputs
+
+`year_source` records how `year` was inferred from the filename:
+
+- `date8`: from a filename date token such as `-20210923-`
+- `token_last`: from the last standalone `20xx` token in the filename
+
+## 6. Stage 4: Verify Public Outputs
+
+Before sharing, run:
+
+```bash
+python3 scripts/verify_public_file_embeddings.py \
+  --input-dir output/collaborator_100m/public \
+  --resolution-label 100m
+```
+
+A successful run prints:
+
+```text
+[result] PASS: no pipeline location metadata, grid metadata, or embedding_key values detected.
+```
+
+The verifier checks that:
+
+- the public parquet has the expected public schema
+- the public manifest has only `file`, `year`, and `status`
+- no coordinate or grid metadata columns are present
+- no `embedding_key` column is present
+- no value looks like an internal `embedding_key`
+- all `A00` to `A63` columns are present
+
+This verifies that pipeline-generated location fields have been removed. It does not prove that `file`, `ID`, or `REP_ID` cannot be linked to locations using external private knowledge.
+
+## 7. Fully Worked 100m Command Set
+
+Replace `path/to/collaborator_cs_locations.csv` and `YOUR_GCP_PROJECT_ID` before running.
+
+```bash
+mkdir -p output/collaborator_100m/full output/collaborator_100m/public
+```
+
+```bash
+python3 scripts/build_cs_joined_from_bng_locations.py \
+  --input-csv path/to/collaborator_cs_locations.csv \
+  --output-dir output/collaborator_100m/full \
+  --grid-cell-size-m 100 \
+  --coordinate-role point
+```
+
+```bash
+python3 scripts/extract_cs_embeddings.py \
+  --input-csv output/collaborator_100m/full/CS_Xplots_joined_with_100m_grid.csv \
+  --input-schema canonical \
+  --output-dir output/collaborator_100m/full \
+  --project-id YOUR_GCP_PROJECT_ID \
+  --limit 5
+```
+
+If the smoke test succeeds:
+
+```bash
+python3 scripts/extract_cs_embeddings.py \
+  --input-csv output/collaborator_100m/full/CS_Xplots_joined_with_100m_grid.csv \
+  --input-schema canonical \
+  --output-dir output/collaborator_100m/full \
+  --project-id YOUR_GCP_PROJECT_ID
+```
+
+```bash
+python3 scripts/export_public_file_embeddings.py \
+  --input-dir output/collaborator_100m/full \
+  --output-dir output/collaborator_100m/public \
+  --resolution-label 100m
+```
+
+```bash
+python3 scripts/verify_public_file_embeddings.py \
+  --input-dir output/collaborator_100m/public \
+  --resolution-label 100m
+```
+
+Share only files from:
+
+```text
+output/collaborator_100m/public/
+```
+
+Keep files under:
+
+```text
+output/collaborator_100m/full/
+```
+
+as internal/private extraction records.
 
 ## 8. Troubleshooting
 
-### Mixed resolutions in one file
+### Authentication fails because `gcloud` is missing
 
-If the extractor reports multiple `grid_cell_size_m` values, split your data into one file per resolution and rerun separately.
+Use browser auth:
 
-### Non-numeric coordinates
+```bash
+earthengine authenticate --auth_mode=localhost
+```
 
-The extractor requires numeric `grid_sw_easting_m`, `grid_sw_northing_m`, and `grid_cell_size_m`. Fix the input CSV and rerun.
+Then rerun:
 
-### Unmatched IDs during join-building
+```bash
+python3 -c "import ee; ee.Initialize(project='YOUR_GCP_PROJECT_ID'); print('Earth Engine initialized')"
+```
 
-Inspect the generated `CS_Xplots_unmatched_ID_report_{resolution}.csv`. The join-builder normalizes photo IDs by:
+### Coordinate values are rejected
 
-- trimming whitespace
-- uppercasing
-- collapsing repeated `XX` to `X`
+Check that `Easting_M` and `Northing_M` are BNG meters, not another CRS or a shifted/scaled export.
 
-### Earth Engine authentication failures
+Valid-looking BNG examples:
 
-If initialization fails, the script falls back to `ee.Authenticate()` automatically. Make sure the same Python environment has valid Earth Engine credentials.
+```text
+405318.3, 565486.8
+251082.7, 657934.2
+```
 
-## 9. Legacy 10 km Compatibility
+### Public verification fails
 
-The repository still supports the existing 10 km path:
+Do not edit public outputs manually. Regenerate them from the full extraction outputs:
 
-- [scripts/build_cs_joined_with_10km_grid.py](scripts/build_cs_joined_with_10km_grid.py)
-- [scripts/extract_cs_embeddings.py](scripts/extract_cs_embeddings.py) with the default `CS_Xplots_joined_with_10km_grid.csv`
+```bash
+python3 scripts/export_public_file_embeddings.py \
+  --input-dir output/collaborator_100m/full \
+  --output-dir output/collaborator_100m/public \
+  --resolution-label 100m
+```
 
-That path preserves the current 10 km filenames and 10 km-specific output columns for backward compatibility.
+Then rerun the verifier.
+
+### Some rows have no year
+
+Rows without a parseable year are written to:
+
+```text
+CS_Xplots_unresolved_year_report_100m.csv
+```
+
+The extractor expects either:
+
+- a filename date token like `-20210923-`
+- or a standalone `20xx` token

@@ -526,6 +526,7 @@ def compute_embedding_row(
         reducer=ee.Reducer.mean(),
         geometry=geometry,
         scale=scale,
+        crs="EPSG:27700",
         maxPixels=max_pixels,
         tileScale=tile_scale,
     ).getInfo()

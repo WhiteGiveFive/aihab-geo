@@ -660,6 +660,91 @@ python3 scripts/extract_cs_embeddings.py \
 5. Run the full extraction without `--limit`.
 6. Share [THIRD_PARTY_EMBEDDING_EXTRACTION.md](THIRD_PARTY_EMBEDDING_EXTRACTION.md) with external users who need the detailed workflow.
 
+### Collaborator BNG location-table workflow
+
+If a collaborator provides a CS table that already contains British National Grid point coordinates in columns such as `Easting_M` and `Northing_M`, convert it directly to the canonical extractor schema with:
+
+```bash
+python3 scripts/build_cs_joined_from_bng_locations.py \
+  --input-csv path/to/collaborator_cs_locations.csv \
+  --output-dir output_dir \
+  --grid-cell-size-m 10000 \
+  --coordinate-role point
+```
+
+Coordinate roles:
+
+- `point`
+  - default; treats `Easting_M` / `Northing_M` as plot or photo point locations and snaps each row to the containing grid cell
+- `center`
+  - treats coordinates as the center of the requested extraction cell
+- `southwest`
+  - treats coordinates as the already-computed southwest corner of the extraction cell
+
+The script writes:
+
+- `CS_Xplots_joined_with_{resolution}_grid.csv`
+
+Then run the normal canonical extractor using the csv output from the previous step, for example:
+
+```bash
+python3 scripts/extract_cs_embeddings.py \
+  --input-csv output_dir/CS_Xplots_joined_with_100m_grid.csv \
+  --input-schema canonical \
+  --output-dir output_dir \
+  --project-id YOUR_GCP_PROJECT_ID
+```
+
+Canonical extractor outputs remain resolution-suffixed, for example:
+
+- `CS_Xplots_embeddings_per_file_100m.parquet`
+- `CS_Xplots_file_to_embedding_key_100m.parquet`
+- `embeddings_cache_year_grid_100m.parquet`
+
+### Public/desensitized export workflow
+
+The extraction outputs contain grid coordinates and internal `embedding_key` values. If outputs need to be shared without location information, keep the full extraction outputs internally and create a public file-level export with:
+
+```bash
+python3 scripts/export_public_file_embeddings.py \
+  --input-dir output_dir \
+  --output-dir output_dir_public \
+  --resolution-label 100m
+```
+
+The public parquet output is:
+
+- `CS_Xplots_embeddings_per_file_{resolution}_public.parquet`
+
+It keeps:
+
+- `file`
+- `ID`
+- `BH_PLOT_DESC`
+- `REP_ID`
+- `year`
+- `year_source`
+- `A00` to `A63`
+- `status`
+- `error_message`
+
+It removes:
+
+- coordinates and grid metadata
+- `embedding_key`
+- cache-level outputs
+
+## Earth Engine Authentication
+
+### Use browser auth without gcloud
+```
+earthengine authenticate --auth_mode=localhost
+```
+Then test with: 
+```
+python3 -c "import ee; ee.Initialize(project=Your-Project-ID); print('Earth Engine initialized')"
+```
+
 ## Version Control Guidance
 
 The script and notebook are source artifacts and are usually worth tracking:
